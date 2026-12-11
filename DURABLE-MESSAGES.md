@@ -28,3 +28,10 @@ The Relay retains its existing REST endpoints, protocol 2, Manager auth, event a
 - Redis durability depends on Redis persistence configuration; this is not a guarantee of disk-fsynced writes.
 - The Relay remains a transport component, not the authoritative source of licenses or releases.
 - Sender recovery capabilities are not proven by this repository alone; inspect the two Manager applications and AUTSYS Centrale implementations before claiming automatic recovery.
+
+## Redis connection recovery (0.3.2)
+- Initial Redis connection failure still prevents startup. After a successful connection, unexpected socket loss triggers indefinite reconnect attempts with capped exponential backoff and jitter (at most about 10.2 seconds between attempts, plus connection time).
+- The Redis offline queue remains disabled. Reads, writes and ACKs fail with HTTP 503 while the mailbox connection is unavailable; senders retain their existing retry responsibility. No successful acceptance is returned until Redis confirms the write.
+- /health returns HTTP 503 while the mailbox client is not ready and returns 200 after recovery. MAILBOX_REDIS_READY and MAILBOX_REDIS_RECONNECTING identify recovery in logs.
+- The HTTP regression test isolates a TCP proxy to test repeated real Redis socket outages in the same Relay process, without changing production Redis, stopping the test Redis server or touching other namespaces. It checks rejection of uncommitted operations, preservation of accepted messages, retry deduplication and ACK recovery.
+- Manager binding and licensing protocols, Redis keys, mailbox semantics and message TTL are unchanged.
