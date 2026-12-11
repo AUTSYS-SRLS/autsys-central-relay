@@ -19,7 +19,7 @@ import { createLicenseRegistry } from "./license-registry.js";
 
 const app = express();
 const port = Number(process.env.PORT || 10010);
-const VERSION = "0.3.1";
+const VERSION = "0.3.2";
 const PROTOCOL = 2; // backward-compatible with Manager Android 1.0.0.17
 
 const CENTRAL_KEY = String(process.env.AUTSYS_CENTRAL_RELAY_KEY || "");
@@ -45,8 +45,20 @@ const MANAGER_LICENSE_REGISTRY = MANAGER_BINDING_STORE ? createLicenseRegistry(M
 // A missing/unavailable Redis store prevents startup, rather than silently falling back to RAM.
 const MAILBOX_REDIS_URL = process.env.AUTSYS_RELAY_MESSAGES_REDIS_URL || process.env.AUTSYS_MANAGER_BINDINGS_REDIS_URL;
 if (!MAILBOX_REDIS_URL) throw new Error("relay_messages_redis_url_required");
+// Fail startup if the initial connection is unavailable, as before. After a
+// successful connection, recover indefinitely from unexpected transport loss.
+// Keep the offline queue disabled: no HTTP acceptance until Redis commits.
+let mailboxHasConnected = false;
 const MAILBOX_REDIS = createClient({url: MAILBOX_REDIS_URL, disableOfflineQueue: true,
-  socket: {connectTimeout: 4000, reconnectStrategy: false}});
+  socket: {connectTimeout: 4000, reconnectStrategy: (retries) => {
+    if (!mailboxHasConnected) return false;
+    return Math.min(10000, 250 * 2 ** Math.min(retries, 6)) + Math.floor(Math.random() * 200);
+  }}});
+MAILBOX_REDIS.on("ready", () => {
+  mailboxHasConnected = true;
+  console.log("MAILBOX_REDIS_READY");
+});
+MAILBOX_REDIS.on("reconnecting", () => console.warn("MAILBOX_REDIS_RECONNECTING"));
 MAILBOX_REDIS.on("error", (err) => console.error("MAILBOX_REDIS_ERROR", err?.message || "unavailable"));
 const MAILBOX = createMessageStore(MAILBOX_REDIS, { prefix: process.env.AUTSYS_RELAY_MESSAGES_PREFIX || "autsys:relay-mailbox:v1:" });
 
@@ -305,7 +317,11 @@ app.get("/", (req, res) => {
 });
 
 app.get("/health", (req, res) => {
-  res.json({ ok: true, service: "autsys-central-relay", version: VERSION, protocol: PROTOCOL, ts: nowSec() });
+  const ready = MAILBOX_REDIS.isReady;
+  res.status(ready ? 200 : 503).json({
+    ok: ready, service: "autsys-central-relay", version: VERSION, protocol: PROTOCOL, ts: nowSec(),
+    ...(ready ? {} : { error: "relay_message_store_unavailable" })
+  });
 });
 
 // Public legal document endpoint used by Stripe Checkout until the AUTSYS website
